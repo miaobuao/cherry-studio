@@ -19,7 +19,6 @@ import {
   type S3Config,
   type WebDavConfig
 } from '@shared/types/backup'
-import { NUTSTORE_HOST } from '@shared/utils/nutstore'
 
 import {
   BackupActiveWritersError,
@@ -27,7 +26,7 @@ import {
   classifyBackupFailure,
   legacyBackupManager
 } from './LegacyBackupManager'
-import { decryptToken } from './nutstore/NutstoreService'
+import { getNutstoreWebdavConfig, hasNutstoreCredentials } from './nutstore/NutstoreService'
 
 const logger = loggerService.withContext('AutoBackupService')
 
@@ -361,14 +360,8 @@ export class AutoBackupService extends BaseService {
       return cleanupError
     }
 
-    const credentials = await decryptToken(preferenceService.get('data.backup.nutstore.token'))
-    if (!credentials) throw new Error('Nutstore credentials are unavailable')
-
     const config: WebDavConfig = {
-      webdavHost: NUTSTORE_HOST,
-      webdavUser: credentials.username,
-      webdavPass: credentials.access_token,
-      webdavPath: preferenceService.get('data.backup.nutstore.path'),
+      ...getNutstoreWebdavConfig(),
       maxBackups: preferenceService.get('data.backup.nutstore.max_backups'),
       skipBackupFile: preferenceService.get('data.backup.nutstore.skip_backup_file')
     }
@@ -417,9 +410,7 @@ export class AutoBackupService extends BaseService {
       }
     }
     return {
-      enabled:
-        preferenceService.get('data.backup.nutstore.auto_sync') &&
-        Boolean(preferenceService.get('data.backup.nutstore.token')),
+      enabled: preferenceService.get('data.backup.nutstore.auto_sync') && hasNutstoreCredentials(),
       intervalMs: preferenceService.get('data.backup.nutstore.sync_interval') * 60_000
     }
   }

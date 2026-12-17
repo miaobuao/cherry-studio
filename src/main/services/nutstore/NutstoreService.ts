@@ -1,22 +1,31 @@
 import path from 'node:path'
 
-import { net } from 'electron'
+import { net, safeStorage, shell } from 'electron'
 import { isNil, partial } from 'es-toolkit/compat'
 import { XMLParser } from 'fast-xml-parser'
 import { type FileStat } from 'webdav'
+import * as z from 'zod'
 
+import { application } from '@application'
 import { loggerService } from '@logger'
+import type { WebDavConfig } from '@shared/types/backup'
 import { NUTSTORE_HOST } from '@shared/utils/nutstore'
 
-import { createOAuthUrl, decryptSecret } from './sso/lib/index.mjs'
+import { createAuthSession, exchangeAuthToken, extractCallbackToken } from './sso/lib/index.mjs'
 
 const logger = loggerService.withContext('NutstoreService')
 
-interface OAuthResponse {
-  username: string
-  userid: string
-  access_token: string
+const TOKEN_KEY = 'data.backup.nutstore.token'
+const CREDENTIAL_PREFIX = 'v2:'
+const SIGN_IN_TIMEOUT = 5 * 60 * 1000
+const credentialsSchema = z.object({ username: z.string().min(1), access_token: z.string().min(1) })
+
+interface SignInAttempt {
+  abort: AbortController
+  receive?: (token: string) => void
 }
+
+let activeSignIn: SignInAttempt | undefined
 
 interface WebDAVResponse {
   multistatus: {
@@ -36,22 +45,116 @@ interface WebDAVResponse {
   }
 }
 
-export async function getNutstoreSSOUrl() {
-  return await createOAuthUrl({
-    app: 'cherrystudio'
+export function consumeNutstoreCallback(url: URL): boolean {
+  const isRoot = !url.hostname && (url.pathname === '' || url.pathname === '/')
+  const isNutstore = url.hostname === 'nutstore-sync' && url.pathname === '/sso'
+  if (
+    url.protocol !== 'cherrystudio:' ||
+    (!isNutstore && !(isRoot && (url.searchParams.has('token') || url.searchParams.has('s'))))
+  ) {
+    return false
+  }
+
+  const token = extractCallbackToken(url)
+  if (token && activeSignIn?.receive) {
+    const receive = activeSignIn.receive
+    activeSignIn.receive = undefined
+    receive(token)
+  }
+  return true
+}
+
+function canProtectCredentials() {
+  return (
+    safeStorage.isEncryptionAvailable() &&
+    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+  )
+}
+
+export async function signInToNutstore() {
+  if (!canProtectCredentials()) throw new Error('Protected Nutstore credential storage is unavailable')
+
+  activeSignIn?.abort.abort()
+  const attempt: SignInAttempt = { abort: new AbortController() }
+  activeSignIn = attempt
+  const signal = AbortSignal.any([attempt.abort.signal, AbortSignal.timeout(SIGN_IN_TIMEOUT)])
+  try {
+    const session = await createAuthSession({ app: 'cherrystudio' })
+    if (signal.aborted) return null
+
+    const callback = new Promise<string | null>((resolve) => {
+      attempt.receive = resolve
+      signal.addEventListener('abort', () => resolve(null), { once: true })
+    })
+    await shell.openExternal(session.url)
+    const token = await callback
+    if (!token || signal.aborted) return null
+
+    const response = await exchangeAuthToken({
+      token,
+      verifier: session.verifier,
+      fetcher: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
+      signal
+    })
+    const credentials = credentialsSchema.parse(response)
+    if (signal.aborted) return null
+
+    const encrypted = safeStorage.encryptString(JSON.stringify(credentials)).toString('base64')
+    const preferences = application.get('PreferenceService')
+    await preferences.setMultiple({
+      [TOKEN_KEY]: `${CREDENTIAL_PREFIX}${encrypted}`,
+      'data.backup.nutstore.path': preferences.get('data.backup.nutstore.path') || '/cherry-studio'
+    })
+    return credentials.username
+  } catch {
+    if (signal.aborted) return null
+    throw new Error('Nutstore sign-in failed')
+  } finally {
+    if (activeSignIn === attempt) activeSignIn = undefined
+    attempt.abort.abort()
+  }
+}
+
+export async function signOutOfNutstore() {
+  activeSignIn?.abort.abort()
+  activeSignIn = undefined
+  await application.get('PreferenceService').setMultiple({
+    [TOKEN_KEY]: '',
+    'data.backup.nutstore.path': '',
+    'data.backup.nutstore.auto_sync': false
   })
 }
 
-export async function decryptToken(token: string) {
+function readCredentials(stored: string) {
+  if (!stored.startsWith(CREDENTIAL_PREFIX) || !canProtectCredentials()) return null
   try {
-    const decrypted = await decryptSecret({
-      app: 'cherrystudio',
-      s: token
-    })
-    return JSON.parse(decrypted) as OAuthResponse
-  } catch (error) {
-    logger.error('Failed to decrypt token:', error as Error)
+    const encrypted = Buffer.from(stored.slice(CREDENTIAL_PREFIX.length), 'base64')
+    return credentialsSchema.parse(JSON.parse(safeStorage.decryptString(encrypted)))
+  } catch {
+    logger.warn('Unable to read saved Nutstore credentials')
     return null
+  }
+}
+
+export function getNutstoreAccount() {
+  const stored = application.get('PreferenceService').get(TOKEN_KEY)
+  return readCredentials(stored)?.username ?? null
+}
+
+export function hasNutstoreCredentials() {
+  return getNutstoreAccount() !== null
+}
+
+export function getNutstoreWebdavConfig(): WebDavConfig {
+  const preferences = application.get('PreferenceService')
+  const credentials = readCredentials(preferences.get(TOKEN_KEY))
+  if (!credentials) throw new Error('Nutstore credentials are unavailable')
+
+  return {
+    webdavHost: NUTSTORE_HOST,
+    webdavUser: credentials.username,
+    webdavPass: credentials.access_token,
+    webdavPath: preferences.get('data.backup.nutstore.path') || '/cherry-studio'
   }
 }
 

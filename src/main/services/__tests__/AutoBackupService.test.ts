@@ -19,7 +19,13 @@ const mocks = vi.hoisted(() => ({
   applicationGet: vi.fn(),
   applicationGetPath: vi.fn((key: string) => (key === 'app.userdata' ? '/mock/userData' : '/mock/install')),
   broadcastToType: vi.fn(),
-  decryptToken: vi.fn(async () => ({ username: 'user', access_token: 'token' })),
+  hasNutstoreCredentials: vi.fn(() => true),
+  getNutstoreWebdavConfig: vi.fn(() => ({
+    webdavHost: 'https://dav.jianguoyun.com/dav',
+    webdavUser: 'user',
+    webdavPass: 'token',
+    webdavPath: '/backups'
+  })),
   hasWritePermission: vi.fn(async () => true),
   backupToLocalDir: vi
     .fn<
@@ -60,7 +66,10 @@ vi.mock('@main/utils/legacyFile', async (importOriginal) => ({
   hasWritePermission: mocks.hasWritePermission
 }))
 
-vi.mock('../nutstore/NutstoreService', () => ({ decryptToken: mocks.decryptToken }))
+vi.mock('../nutstore/NutstoreService', () => ({
+  hasNutstoreCredentials: mocks.hasNutstoreCredentials,
+  getNutstoreWebdavConfig: mocks.getNutstoreWebdavConfig
+}))
 
 vi.mock('../LegacyBackupManager', async () => {
   const { classifyBackupFailure } = await vi.importActual<typeof BackupModule>('../LegacyBackupManager')
@@ -118,6 +127,7 @@ describe('AutoBackupService', () => {
   beforeEach(async () => {
     vi.useFakeTimers()
     vi.clearAllMocks()
+    mocks.hasNutstoreCredentials.mockReturnValue(true)
     MockMainCacheServiceUtils.resetMocks()
     BaseService.resetInstances()
     preferences = { ...enabledPreferences }
@@ -220,13 +230,27 @@ describe('AutoBackupService', () => {
     expect(legacyBackupManager.backupToWebdav).not.toHaveBeenCalled()
     expect(legacyBackupManager.backupToS3).not.toHaveBeenCalled()
     expect(legacyBackupManager.backupToLocalDir).not.toHaveBeenCalled()
-    expect(mocks.decryptToken).not.toHaveBeenCalled()
 
     await vi.advanceTimersByTimeAsync(1_000)
     expect(legacyBackupManager.backupToWebdav).toHaveBeenCalledTimes(2)
     expect(legacyBackupManager.backupToS3).toHaveBeenCalledOnce()
     expect(legacyBackupManager.backupToLocalDir).toHaveBeenCalledOnce()
-    expect(mocks.decryptToken).toHaveBeenCalledOnce()
+  })
+
+  it('skips Nutstore until sign-in makes backup credentials available', async () => {
+    mocks.hasNutstoreCredentials.mockReturnValue(false)
+    setPreference('data.backup.webdav.auto_sync', false)
+    setPreference('data.backup.s3.auto_sync', false)
+    setPreference('data.backup.local.auto_sync', false)
+    await recreateService()
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(legacyBackupManager.backupToWebdav).not.toHaveBeenCalled()
+
+    mocks.hasNutstoreCredentials.mockReturnValue(true)
+    setPreference('data.backup.nutstore.token', 'new-credentials')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(legacyBackupManager.backupToWebdav).toHaveBeenCalledOnce()
   })
 
   it('preserves a remaining interval that is longer than the startup grace period', async () => {

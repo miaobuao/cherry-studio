@@ -2,8 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { nutstoreService } = vi.hoisted(() => ({
   nutstoreService: {
-    getNutstoreSSOUrl: vi.fn(),
-    decryptToken: vi.fn(),
+    getNutstoreWebdavConfig: vi.fn(() => ({ webdavUser: 'user', webdavPass: 'access' })),
     getDirectoryContents: vi.fn()
   }
 }))
@@ -24,18 +23,10 @@ describe('nutstoreHandlers', () => {
     ]
     nutstoreService.getDirectoryContents.mockResolvedValue(entries)
 
-    await expect(
-      nutstoreHandlers['nutstore.get_directory_contents']({ token: 'dXNlcjpwYXNz', path: '/cherry-studio' }, ctx)
-    ).resolves.toBe(entries)
-    expect(nutstoreService.getDirectoryContents).toHaveBeenCalledWith('dXNlcjpwYXNz', '/cherry-studio')
-  })
-
-  it('decrypt_token passes the stored token through and keeps null for an undecryptable one', async () => {
-    const account = { username: 'user', userid: '1', access_token: 'access' }
-    nutstoreService.decryptToken.mockResolvedValueOnce(account).mockResolvedValueOnce(null)
-
-    await expect(nutstoreHandlers['nutstore.decrypt_token']('encrypted', ctx)).resolves.toBe(account)
-    await expect(nutstoreHandlers['nutstore.decrypt_token']('garbage', ctx)).resolves.toBeNull()
-    expect(nutstoreService.decryptToken.mock.calls).toEqual([['encrypted'], ['garbage']])
+    await expect(nutstoreHandlers['nutstore.get_directory_contents']('/cherry-studio', ctx)).resolves.toBe(entries)
+    expect(nutstoreService.getDirectoryContents).toHaveBeenCalledWith(
+      Buffer.from('user:access').toString('base64'),
+      '/cherry-studio'
+    )
   })
 })
