@@ -15,6 +15,7 @@ import { isLinux, isPortable, isWin } from '@main/core/platform'
 import { focusNativeWindow } from '@main/core/window/nativeWindow'
 import { WindowType } from '@main/core/window/types'
 import { openRouteInMainWindow } from '@main/services/mainWindowNavigation'
+import { consumeNutstoreCallback } from '@main/services/nutstore/NutstoreService'
 import type { ProtocolMcpInstallRequest } from '@shared/data/types/mcpProtocolInstall'
 import type { McpServer } from '@shared/data/types/mcpServer'
 
@@ -194,6 +195,7 @@ export class ProtocolService extends BaseService {
   private dispatchProtocolUrl(url: string) {
     try {
       const urlObj = new URL(url)
+      if (consumeNutstoreCallback(urlObj)) return
       const params = new URLSearchParams(urlObj.search)
 
       switch (urlObj.hostname.toLowerCase()) {
@@ -220,7 +222,7 @@ export class ProtocolService extends BaseService {
 
       // Default branch: deep link with no main-process handler. Fan out to every
       // managed renderer (Main / SubWindow / pooled tool surfaces);
-      // consumers (oauth.ts, useNutstoreSso, ...) filter by urlObj.hostname/pathname.
+      // consumers filter by urlObj.hostname/pathname.
       // broadcast() — not broadcastToType(Main) — because the flow-initiating
       // window is not necessarily Main. Trade-off: the payload reaches renderers that don't need it; if
       // selective routing is required (e.g. to confine OAuth `code`), promote

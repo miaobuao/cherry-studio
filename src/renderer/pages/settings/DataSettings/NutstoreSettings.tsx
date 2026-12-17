@@ -18,22 +18,14 @@ import {
 import { WebdavBackupManager } from '@renderer/components/WebdavBackupManager'
 import { useWebdavBackupModal, WebdavBackupModal } from '@renderer/components/WebdavModals'
 import { useBackupSyncState } from '@renderer/hooks/useBackupSyncState'
-import { useNutstoreSso } from '@renderer/hooks/useNutstoreSso'
 import { useTheme } from '@renderer/hooks/useTheme'
 import { useTimer } from '@renderer/hooks/useTimer'
 import { ipcApi } from '@renderer/ipc'
 import { settingsFlatDividerClassName, settingsFlatGroupClassName } from '@renderer/pages/settings/settingsStyles'
-import {
-  backupToNutstore,
-  checkConnection,
-  createDirectory,
-  restoreFromNutstore
-} from '@renderer/services/NutstoreService'
+import { backupToNutstore, checkConnection, restoreFromNutstore } from '@renderer/services/NutstoreService'
 import { popup } from '@renderer/services/popup'
 import { toast } from '@renderer/services/toast'
-import { openExternalWebsite } from '@renderer/services/website'
 import { cn } from '@renderer/utils/style'
-import { NUTSTORE_HOST } from '@shared/utils/nutstore'
 
 import { BackupIntervalRow, BackupRetentionRow, CompactBackupRow } from './BackupSettingsRows'
 import {
@@ -43,6 +35,11 @@ import {
   dataSettingsInlineInputClassName
 } from './dataSettingsStyles'
 import NutstorePathPopup from './NutstorePathPopup'
+
+const nutstoreBackupAccess = {
+  list: () => ipcApi.request('nutstore.list_backups'),
+  delete: (fileName: string) => ipcApi.request('nutstore.delete_backup', fileName)
+}
 
 const SYNC_STATUS_COLOR = 'var(--muted-foreground)'
 
@@ -56,67 +53,65 @@ const NutstoreSettings: FC = () => {
   const [nutstorePath, setNutstorePath] = usePreference('data.backup.nutstore.path')
   const [nutstoreSkipBackupFile, setNutstoreSkipBackupFile] = usePreference('data.backup.nutstore.skip_backup_file')
   const [nutstoreSyncInterval, setNutstoreSyncInterval] = usePreference('data.backup.nutstore.sync_interval')
-  const [nutstoreToken, setNutstoreToken] = usePreference('data.backup.nutstore.token')
+  const [nutstoreToken] = usePreference('data.backup.nutstore.token')
 
-  const [nutstoreUsername, setNutstoreUsername] = useState<string | undefined>(undefined)
-  const [nutstorePass, setNutstorePass] = useState<string | undefined>(undefined)
-  // const [storagePath, setStoragePath] = useState<string | undefined>(nutstorePath)
+  const [nutstoreUsername, setNutstoreUsername] = useState<string | null>(null)
+  const [isSigningIn, setIsSigningIn] = useState(false)
   const [checkConnectionLoading, setCheckConnectionLoading] = useState(false)
-  const [nsConnected, setNsConnected] = useState<boolean>(false)
-
-  // const [syncInterval, setSyncInterval] = useState<number>(nutstoreSyncInterval)
+  const [nsConnected, setNsConnected] = useState(false)
   const [backupManagerVisible, setBackupManagerVisible] = useState(false)
-
-  const nutstoreSsoHandler = useNutstoreSso()
   const { setTimeoutTimer } = useTimer()
 
-  const handleClickNutstoreSSO = useCallback(async () => {
-    const ssoUrl = await ipcApi.request('nutstore.get_sso_url')
-    void openExternalWebsite(ssoUrl)
-    const nutstoreToken = await nutstoreSsoHandler()
-
-    if (!nutstoreToken) {
-      toast.error(t('settings.data.nutstore.login.failed'))
-      return
-    }
-
-    void setNutstoreToken(nutstoreToken)
-  }, [nutstoreSsoHandler, setNutstoreToken, t])
-
   useEffect(() => {
-    async function decryptTokenEffect() {
-      if (nutstoreToken) {
-        const decrypted = await ipcApi.request('nutstore.decrypt_token', nutstoreToken)
-
-        if (decrypted) {
-          setNutstoreUsername(decrypted.username)
-          setNutstorePass(decrypted.access_token)
-          if (!nutstorePath) {
-            void setNutstorePath('/cherry-studio')
-            // setStoragePath('/cherry-studio')
-          }
-        }
+    let active = true
+    void ipcApi.request('nutstore.get_account').then(
+      (username) => {
+        if (!active) return
+        setNutstoreUsername(username)
+      },
+      () => {
+        if (!active) return
+        setNutstoreUsername(null)
       }
+    )
+    return () => {
+      active = false
     }
-    void decryptTokenEffect()
-  }, [nutstoreToken, setNutstorePath, nutstorePath])
+  }, [nutstoreToken])
 
-  const handleLayout = useCallback(async () => {
-    const confirmedLogout = await popup.confirm({
+  const handleClickNutstoreSSO = useCallback(async () => {
+    setIsSigningIn(true)
+    try {
+      const username = await ipcApi.request('nutstore.sign_in')
+      if (!username) {
+        toast.error(t('settings.data.nutstore.login.failed'))
+        return
+      }
+      setNutstoreUsername(username)
+    } catch {
+      toast.error(t('settings.data.nutstore.login.failed'))
+    } finally {
+      setIsSigningIn(false)
+    }
+  }, [t])
+
+  const handleLogout = useCallback(async () => {
+    const confirmed = await popup.confirm({
       centered: true,
       title: t('settings.data.nutstore.logout.title'),
       content: t('settings.data.nutstore.logout.content')
     })
-    if (confirmedLogout) {
-      void setNutstoreToken('')
-      void setNutstorePath('')
-      await setNutstoreAutoSync(false)
-      setNutstoreUsername('')
+    if (!confirmed) return
+    try {
+      await ipcApi.request('nutstore.sign_out')
+      setNutstoreUsername(null)
+    } catch {
+      toast.error(t('common.error'))
     }
-  }, [setNutstorePath, setNutstoreToken, setNutstoreAutoSync, t])
+  }, [t])
 
   const handleCheckConnection = async () => {
-    if (!nutstoreToken) return
+    if (!nutstoreUsername) return
     setCheckConnectionLoading(true)
     try {
       const isConnectedToNutstore = await checkConnection()
@@ -158,26 +153,14 @@ const NutstoreSettings: FC = () => {
   }
 
   const handleClickPathChange = async () => {
-    if (!nutstoreToken) {
-      return
-    }
-
-    const result = await ipcApi.request('nutstore.decrypt_token', nutstoreToken)
-
-    if (!result) {
-      return
-    }
+    if (!nutstoreUsername) return
 
     const targetPath = await NutstorePathPopup.show({
       ls: async (target: string) => {
-        const { username, access_token } = result
-        const token = window.btoa(`${username}:${access_token}`)
-        const items = await ipcApi.request('nutstore.get_directory_contents', { token, path: target })
+        const items = await ipcApi.request('nutstore.get_directory_contents', target)
         return items.map(fileStatToStatModel)
       },
-      mkdirs: async (path) => {
-        await createDirectory(path)
-      }
+      mkdirs: (path) => ipcApi.request('nutstore.create_directory', path)
     })
 
     if (!targetPath) {
@@ -188,7 +171,7 @@ const NutstoreSettings: FC = () => {
   }
 
   const renderSyncStatus = () => {
-    if (!nutstoreToken) return null
+    if (!nutstoreUsername) return null
 
     if (!nutstoreSyncState.lastSyncTime && !nutstoreSyncState.syncing && !nutstoreSyncState.lastSyncError) {
       return <span style={{ color: SYNC_STATUS_COLOR }}>{t('settings.data.webdav.noSync')}</span>
@@ -212,7 +195,7 @@ const NutstoreSettings: FC = () => {
     )
   }
 
-  const isLogin = Boolean(nutstoreToken && nutstoreUsername)
+  const isLogin = Boolean(nutstoreUsername)
   const disabledTitleClassName = isLogin ? undefined : 'text-foreground-disabled'
 
   const showBackupManager = () => {
@@ -252,14 +235,14 @@ const NutstoreSettings: FC = () => {
                   <Check className="absolute" size={14} />
                 ) : null}
               </Button>
-              <Button className="h-8" variant="destructive" onClick={handleLayout}>
+              <Button className="h-8" variant="destructive" onClick={handleLogout}>
                 {t('settings.data.nutstore.logout.button')}
               </Button>
             </RowFlex>
           ) : (
-            <Button className="ml-auto h-8" onClick={handleClickNutstoreSSO} variant="outline">
+            <Button className="ml-auto h-8" onClick={handleClickNutstoreSSO} variant="outline" disabled={isSigningIn}>
               {t('settings.data.nutstore.login.button')}
-              <ArrowUpRight size={13} />
+              {isSigningIn ? <Loader2 className="animate-spin" size={13} /> : <ArrowUpRight size={13} />}
             </Button>
           )}
         </SettingRow>
@@ -363,12 +346,7 @@ const NutstoreSettings: FC = () => {
       <WebdavBackupManager
         visible={backupManagerVisible}
         onClose={closeBackupManager}
-        webdavConfig={{
-          webdavHost: NUTSTORE_HOST,
-          webdavUser: nutstoreUsername,
-          webdavPass: nutstorePass,
-          webdavPath: nutstorePath
-        }}
+        backupAccess={nutstoreBackupAccess}
         restoreMethod={restoreFromNutstore}
         customLabels={{
           restoreConfirmTitle: t('settings.data.nutstore.restore.confirm.title'),

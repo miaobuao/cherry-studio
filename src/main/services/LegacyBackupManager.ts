@@ -1352,7 +1352,7 @@ class BackupManager {
    * @param webdavConfig - WebDAV configuration including server URL, credentials, and file name
    * @returns Result from restore operation
    */
-  async restoreFromWebdav(_: Electron.IpcMainInvokeEvent, webdavConfig: WebDavConfig) {
+  async restoreFromWebdav(_: BackupInvocationEvent, webdavConfig: WebDavConfig) {
     return this.runBackupWorkflow(async () => {
       const filename = webdavConfig.fileName || 'cherry-studio.backup.zip'
       const webdavClient = await this.getWebDavInstance(webdavConfig)
@@ -1896,7 +1896,7 @@ class BackupManager {
    * @param webdavConfig - WebDAV configuration to test
    * @returns True if connection is successful
    */
-  async checkConnection(_: Electron.IpcMainInvokeEvent, webdavConfig: WebDavConfig) {
+  async checkConnection(_: BackupInvocationEvent, webdavConfig: WebDavConfig) {
     const webdavClient = await this.getWebDavInstance(webdavConfig)
     return await webdavClient.checkConnection()
   }
@@ -1910,7 +1910,7 @@ class BackupManager {
    * @returns Result from WebDAV operation
    */
   async createDirectory(
-    _: Electron.IpcMainInvokeEvent,
+    _: BackupInvocationEvent,
     webdavConfig: WebDavConfig,
     path: string,
     options?: CreateDirectoryOptions

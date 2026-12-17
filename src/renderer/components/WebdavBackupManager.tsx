@@ -31,13 +31,17 @@ interface BackupFile {
 interface WebdavBackupManagerProps {
   visible: boolean
   onClose: () => void
-  webdavConfig: {
+  webdavConfig?: {
     webdavHost?: string
     webdavUser?: string
     webdavPass?: string
     webdavPath?: string
     webdavDisableStream?: boolean
     allowSelfSignedTls?: boolean
+  }
+  backupAccess?: {
+    list: () => Promise<BackupFile[]>
+    delete: (fileName: string) => Promise<void>
   }
   restoreMethod?: (fileName: string) => Promise<void>
   customLabels?: {
@@ -55,6 +59,7 @@ export function WebdavBackupManager({
   visible,
   onClose,
   webdavConfig,
+  backupAccess,
   restoreMethod,
   customLabels,
   tlsCertificateHint = false
@@ -67,23 +72,27 @@ export function WebdavBackupManager({
   const [restoring, setRestoring] = useState(false)
   const [currentPage, setCurrentPage] = useState(1)
 
-  const { webdavHost, webdavUser, webdavPass, webdavPath, allowSelfSignedTls } = webdavConfig
+  const { webdavHost, webdavUser, webdavPass, webdavPath, allowSelfSignedTls } = webdavConfig ?? {}
+  const backupSource = useMemo(() => {
+    if (backupAccess) return backupAccess
+    if (!webdavHost) return null
+
+    const config = { webdavHost, webdavUser, webdavPass, webdavPath, allowSelfSignedTls }
+    return {
+      list: () => window.api.backup.listWebdavFiles(config),
+      delete: (fileName: string) => window.api.backup.deleteWebdavFile(fileName, config)
+    }
+  }, [backupAccess, webdavHost, webdavUser, webdavPass, webdavPath, allowSelfSignedTls])
 
   const fetchBackupFiles = useCallback(async () => {
-    if (!webdavHost) {
+    if (!backupSource) {
       toast.error(t('message.error.invalid.webdav'))
       return
     }
 
     setLoading(true)
     try {
-      const files = await window.api.backup.listWebdavFiles({
-        webdavHost,
-        webdavUser,
-        webdavPass,
-        webdavPath,
-        allowSelfSignedTls
-      })
+      const files = await backupSource.list()
       setBackupFiles(files)
       setSelectedRowKeys((keys) => retainListedBackupKeys(keys, files))
     } catch (error) {
@@ -95,7 +104,7 @@ export function WebdavBackupManager({
     } finally {
       setLoading(false)
     }
-  }, [webdavHost, webdavUser, webdavPass, webdavPath, allowSelfSignedTls, tlsCertificateHint, t])
+  }, [backupSource, tlsCertificateHint, t])
 
   useEffect(() => {
     if (visible) {
@@ -138,7 +147,7 @@ export function WebdavBackupManager({
       return
     }
 
-    if (!webdavHost) {
+    if (!backupSource) {
       toast.error(t('message.error.invalid.webdav'))
       return
     }
@@ -157,13 +166,7 @@ export function WebdavBackupManager({
     try {
       // 依次删除选中的文件
       for (const key of selectedRowKeys) {
-        await window.api.backup.deleteWebdavFile(key.toString(), {
-          webdavHost,
-          webdavUser,
-          webdavPass,
-          webdavPath,
-          allowSelfSignedTls
-        })
+        await backupSource.delete(key.toString())
       }
       toast.success(t('settings.data.webdav.backup.manager.delete.success.multiple', { count: selectedRowKeys.length }))
       setSelectedRowKeys([])
@@ -180,7 +183,7 @@ export function WebdavBackupManager({
   }
 
   const handleDeleteSingle = async (fileName: string) => {
-    if (!webdavHost) {
+    if (!backupSource) {
       toast.error(t('message.error.invalid.webdav'))
       return
     }
@@ -197,13 +200,7 @@ export function WebdavBackupManager({
 
     setDeleting(true)
     try {
-      await window.api.backup.deleteWebdavFile(fileName, {
-        webdavHost,
-        webdavUser,
-        webdavPass,
-        webdavPath,
-        allowSelfSignedTls
-      })
+      await backupSource.delete(fileName)
       toast.success(t('settings.data.webdav.backup.manager.delete.success.single'))
       await fetchBackupFiles()
     } catch (error) {
@@ -218,7 +215,7 @@ export function WebdavBackupManager({
   }
 
   const handleRestore = async (fileName: string) => {
-    if (!webdavHost) {
+    if (!backupSource) {
       toast.error(customLabels?.invalidConfigMessage || t('message.error.invalid.webdav'))
       return
     }
